@@ -1,0 +1,63 @@
+name: Build Vloader Multi-ABI Plugin
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools (cmake, ninja, zip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zip binutils
+
+      - name: Setup Android NDK r27c (fallback ke NDK runner jika sudah ada)
+        run: |
+          set -euo pipefail
+          NDK_PATH=""
+          if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" && -f "${ANDROID_NDK_LATEST_HOME}/build/cmake/android.toolchain.cmake" ]]; then
+            NDK_PATH="${ANDROID_NDK_LATEST_HOME}"
+          elif [[ -n "${ANDROID_NDK_HOME:-}" && -f "${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" ]]; then
+            NDK_PATH="${ANDROID_NDK_HOME}"
+          elif [[ -d "$ANDROID_HOME/ndk" ]]; then
+            FIRST_NDK="$(ls -1d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$FIRST_NDK" && -f "$FIRST_NDK/build/cmake/android.toolchain.cmake" ]]; then
+              NDK_PATH="$FIRST_NDK"
+            fi
+          fi
+          if [[ -z "$NDK_PATH" ]]; then
+            curl -fsSL -o /tmp/ndk.zip "https://dl.google.com/android/repository/android-ndk-r27c-linux.zip"
+            unzip -q /tmp/ndk.zip -d /tmp/ndk_ext
+            NDK_PATH="/tmp/ndk_ext/android-ndk-r27c"
+          fi
+          echo "ANDROID_NDK_HOME=${NDK_PATH}" >> "$GITHUB_ENV"
+          echo "NDK selected: ${NDK_PATH}"
+
+      - name: Build armeabi-v7a & arm64-v8a
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Verifikasi ELF ABI & 16 KB page alignment
+        run: |
+          for so in dist/armeabi-v7a/libVloader.so dist/arm64-v8a/libVloader.so; do
+            echo "=== ${so} ==="
+            file "${so}"
+            readelf -h "${so}" | grep -E "Class:|Machine:"
+            readelf -l "${so}" | grep -A 1 "LOAD" | head -n 12
+          done
+
+      - name: Upload artifact Vloader-MultiABI-Plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vloader-MultiABI-Plugin
+          path: |
+            dist/armeabi-v7a/libVloader.so
+            dist/arm64-v8a/libVloader.so
+            dist/Vloader-MultiABI-Plugin.zip
